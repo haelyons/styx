@@ -1,5 +1,5 @@
-"""Results go to the HF dataset as <task>/<run>/. No value of .env leaves this machine: wherever
-one occurs in a file, the copy that is uploaded has its name instead.
+"""Results go to the HF dataset as <task>/<run>/, the view's pages to the HF Space that serves them. No
+value of .env leaves this machine: wherever one occurs in a file, the copy that is uploaded has its name instead.
 """
 
 import asyncio
@@ -16,7 +16,7 @@ import time
 from huggingface_hub import HfApi
 from huggingface_hub.errors import HfHubHTTPError
 
-DATASET = "hal2k/styx-data"
+DATASET, SPACE = "hal2k/styx-data", "hal2k/styx"
 ENV = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
 MAX_BYTES = 50e6
 ROOT = os.path.expanduser("~/.cache/styx")
@@ -47,12 +47,18 @@ def stage(src, tmp, keep):
                 f.write(b)
 
 
-def upload(src, dst, keep, gone=None):
-    """Sends the files of directory `src` matching `keep` to <dataset>/<dst>, in one commit. What is
-    there under `gone` and not among them is deleted."""
+def upload(src, dst, keep, gone=None, repo=DATASET, kind="dataset"):
+    """Sends the files of directory `src` matching `keep` to <repo>/<dst>, the dataset unless another
+    repo and its kind are given, in one commit. What is there under `gone` and not among them is deleted."""
     with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(src))) as tmp:  # /tmp has a quota here
         stage(src, tmp, keep)
-        HfApi(token=env()["HF_W_KEY_ONE"]).upload_folder(folder_path=tmp, path_in_repo=dst, repo_type="dataset", repo_id=DATASET, delete_patterns=gone)
+        HfApi(token=env()["HF_W_KEY_ONE"]).upload_folder(folder_path=tmp, path_in_repo=dst, repo_type=kind, repo_id=repo, delete_patterns=gone)
+
+
+def serve(src):
+    """Sends the view's pages in `src` and its card to the HF Space, which serves them; the Space is made the first time."""
+    HfApi(token=env()["HF_W_KEY_ONE"]).create_repo(SPACE, repo_type="space", space_sdk="static", exist_ok=True)
+    upload(src, "", ("*.html", "README.md"), ["*.html", "*.css"], SPACE, "space")
 
 
 def push(run, every=900):

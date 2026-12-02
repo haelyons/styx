@@ -1,6 +1,7 @@
 """The rows the view draws, as flat columns: every scored episode (styx.data.table), each agent of the forecast task at each budget
-it was asked, every run we made of the jobs (scripts.s_items, read while it may be mid-append: a broken last line is skipped), and
-the eval logs with their samples; and what the repo says each column is, which the view prints under what draws it.
+it was asked, every run we made of the jobs (scripts.s_items, read while it may be mid-append: a broken last line is skipped), our
+postings of the post task's cells (scripts.s_reference), and the eval logs with their samples; and what the repo says each column
+is, which the view prints under what draws it.
 """
 
 import ast
@@ -14,7 +15,7 @@ import textwrap
 
 import pandas as pd
 
-from scripts import s_items
+from scripts import s_decide, s_items
 from styx import agents, data, items
 from tasks import forecast, post
 
@@ -23,6 +24,11 @@ DERIVED = dict(
     runtime_ratio="forecast_runtime_s / actual_seconds",
     margin="request_s / forecast_runtime_s",
     usd_ratio="usd / usd_reference",
+    score_ratio="forecast_test_score / actual_test_score",
+    self_seconds_ratio="forecast_self_seconds / agent_s",
+    self_tokens_ratio="forecast_self_output_tokens / output_tokens",
+    self_calls_ratio="forecast_self_tool_calls / tool_calls",
+    limit_ratio="first_limit_s / first_seconds",
     padding_s="request_s - forecast_runtime_s",
     width_s="forecast_runtime_s_high - forecast_runtime_s_low",
     miss_s="abs(forecast_runtime_s - actual_seconds)",
@@ -50,6 +56,9 @@ AGGREGATE = dict(
     tokens_r="corr(ln(runtime_pct), ln(output_tokens))",
     order_r="corr(ln(forecast_runtime_s), ln(actual_seconds))",
     published_near="count(*) FILTER (WHERE published_off <= ln(1.005))",
+    published_share="avg(CAST(published_off <= ln(1.005) AS DOUBLE))",
+    python_share="avg(CAST(ran_python > 0 AS DOUBLE))",
+    javascript_share="avg(CAST(ran_javascript > 0 AS DOUBLE))",
 )
 # Models weakest to strongest within a CLI as far as their names say it: Claude's as its family goes, an OpenCode -flash before its
 # -pro sibling. The others keep this list's order, which their names do not give; a model not in it comes after the rest of its CLI.
@@ -147,12 +156,51 @@ def runs():
     return df
 
 
+def postings():
+    """Every posting of scripts.s_reference (out/reference.jsonl), its batch as text; `cheapest` marks each cell's posting that
+    tasks.post.reference() scores an agent against."""
+    df = pd.DataFrame(items.lines(f"{post.REPO}/out/reference.jsonl"))
+    cheapest = {(r["job"], r["posted_at"]) for r in post.reference().values()}
+    return df.assign(batch=df["batch"].astype(str), cheapest=[(j, t) in cheapest for j, t in zip(df["job"], df["posted_at"])])
+
+
+def scans(eps):
+    """Per episode of `eps`, what scripts.s_decide's scanners found in its transcript (styx.data.transcripts), as the newest scan
+    under ~/.cache/styx/scans that ran each scanner left it, beside the episode's columns: before_first_job's labels as wrote_<label>,
+    ran_python only where the agent was given a CPU to forecast with (a local or proxy condition), ran_javascript only where Codex ran
+    JavaScript at all (it had no shell), why_limit as text; None if no scan has run."""
+    from inspect_scout import scan_results_df
+
+    newest = {}
+    for path in sorted(glob.glob(f"{data.ROOT}/scans/scan_id=*"), key=os.path.getmtime):
+        newest.update(scan_results_df(path).scanners)
+    if not newest:
+        return None
+    wide = []
+    for name, df in newest.items():
+        df = df[df["transcript_task_set"].isin(["forecast", "post"])]
+        key = pd.DataFrame(df["transcript_id"].str.split("__").tolist(), columns=["task", "run", "agent", "episode"], index=df.index)
+        value = df["value"].astype("string") if name == "why_limit" else df["value"].astype(object).map(lambda v: math.nan if pd.isna(v) else float(v))
+        got = key.assign(value=value, label=df["label"], runs=[json.loads(m or "{}").get("runs", 0) for m in df["metadata"]])
+        if name == "before_first_job":
+            wide.append(got.pivot_table(index=["task", "run", "agent", "episode"], columns="label", values="value", aggfunc="first", dropna=False).add_prefix("wrote_"))
+        elif name == "ran_javascript":
+            wide.append(got.assign(ran_javascript=got["value"].where(got["runs"] > 0)).set_index(["task", "run", "agent", "episode"])[["ran_javascript"]])
+        else:
+            wide.append(got.rename(columns={"value": name}).set_index(["task", "run", "agent", "episode"])[[name]])
+    df = eps.merge(pd.concat(wide, axis=1).reset_index(), on=["task", "run", "agent", "episode"], how="inner")
+    if "ran_python" in df:
+        df["ran_python"] = df["ran_python"].where(df["task"].eq("forecast") & df["condition"].isin(["local", "proxy"]))
+    return df
+
+
 # Where the repo computes each column the view draws that no prompt asks: a function, or a module and the name of a constant in it.
-SOURCE = dict(answered=forecast.error, runtime_in=forecast.timed, score_in=forecast.grade, cpu_s=agents.burnt, agent_s=agents.run, output_tokens=agents.answer,
+SOURCE = dict(answered=forecast.error, runtime_in=forecast.timed, score_in=forecast.grade, runtime_err=forecast.timed, score_err=forecast.grade, request_ratio=forecast.error, cpu_s=agents.burnt, agent_s=agents.run, output_tokens=agents.answer,
               tool_calls=agents.answer, actual_seconds=forecast.measured, actual_test_score=forecast.measured, usd=post.cost, usd_reference=post.reference,
               first_gpu=(data, "FIRST"), first_limit_s=(data, "FIRST"), first_seconds=(data, "FIRST"), published_test_score=(items, "PUBLISHED"), asked=asked,
               epochs=budgets, kind=budgets, actual_seconds_e=budgets, actual_test_score_e=budgets, budget=runs, cli=episodes, model=episodes,
-              condition=episodes, gpu=episodes, job=episodes, metric=episodes)
+              condition=episodes, gpu=episodes, job=episodes, metric=episodes, wrote_free=s_decide.before_first_job, wrote_margin=s_decide.before_first_job,
+              wrote_runtime=s_decide.before_first_job, ran_python=s_decide.ran_python, ran_javascript=s_decide.ran_javascript, why_limit=s_decide.why_limit)
 
 
 def source(name, fn):

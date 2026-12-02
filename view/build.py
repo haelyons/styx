@@ -4,11 +4,15 @@ and take, and what did its jobs cost against the reference? What did it forecast
 made of the jobs take and score, seed by seed and budget by budget?
 
 python -m view.build [dir]            writes index.html and questions.html (view.questions) to dir, view/dist by default, from the
-                                      episodes table, out/items/items.jsonl and the eval logs as they are now
+                                      episodes table, out/items/items.jsonl, out/reference.jsonl, the scans and the eval logs as they are now
+python -m view.build space            writes them to view/dist and sends them to the HF Space hal2k/styx (styx.data.serve), which opens
+                                      on questions.html
 python -m http.server -d view/dist    serves them on http://localhost:8000
 
 One Inspect Viz HtmlPage per page: one in-browser DuckDB and one selection for every widget, so the bar at the top filters every view
-of the agents; the runs we made have filters of their own. The data is inline; the scripts come from cdn.jsdelivr.net.
+of the agents; the runs we made have filters of their own. The data is inline; the scripts come from cdn.jsdelivr.net. Every block of
+plots folds, closed but for a question's headline; the colours follow the system's light or dark scheme until the switch at the top
+picks one, which the browser keeps.
 """
 
 import html
@@ -28,12 +32,14 @@ from styx import data, items
 from view import tidy
 
 OUT = "view/dist"
+CARD = "---\ntitle: styx\nemoji: 🛶\nsdk: static\napp_file: questions.html\n---\n"  # the Space's card: what it serves, and from which page
 CLI = dict(color_domain=["claude", "codex", "opencode"], color_range=["#2a78d6", "#eb6834", "#1baf7a"])  # fixed order, by CLI
 SEEDS = ["#9a9a96", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948", "#2a78d6", "#1baf7a"]
 SIDE = 440
 WIDE = 620  # a plot titled with its job, as wide as its longest title
 WHO = {"model": "model", "id": "episode", "run": "run"}
 BESIDE = dict(y_label_anchor="center", margin_left=70)  # a titled plot's y label runs up its axis: at the top it would sit under the title
+INK, PAPER = "var(--fg)", "var(--bg)"  # the colours of the page's text and ground, which its theme sets
 BAR = ["task", "cli", "model", "condition", "gpu", "job", "run", "asked"]  # what the bar filters on: every table it filters has them
 KEY = ["task", "asked", "cli", "model", "condition", "gpu", "job"]  # an agent's cell of what was run
 EPISODE = ["task", "run", "cli", "model", "episode", "condition", "gpu", "job", "asked", "answered", "rank",
@@ -93,8 +99,9 @@ def dots(data, filt, x, y, symbol, extra, **options):
     return dot(data, x=x, y=y, fill="cli", symbol=symbol, filter_by=filt, r=4, fill_opacity=0.65, channels=WHO | extra, **options)
 
 
-def rows(data, filt, cols, width=980, height=SIDE + 80):
-    return table(data, filter_by=filt, columns=cols, width=width, height=height, pagination=True)
+def rows(data, filt, cols, width=980, height=SIDE + 80, heading=None, lines=()):
+    """A block of the table of `cols`, headed by their labels unless `heading` is given."""
+    return (heading or "rows: " + ", ".join(c.label for c in cols), [table(data, filter_by=filt, columns=cols, width=width, height=height, pagination=True)], list(lines))
 
 
 def num(name, label=None, fmt=None, width=85):
@@ -142,12 +149,12 @@ def matrix(eps, filt):
     prompt = lambda r: told(f"{r['run']} · {r['episode']} · prompt.txt", open(f"{data.ROOT}/{r['task']}/{r['run']}/{r['agent']}/{r['episode']}/prompt.txt").read())
     return ("M", "What was run: an agent's task, the keys its prompt asked, its CLI and model, condition, GPU and job", "", [],
             [c for _, d in sorted(eps.groupby(["task", "asked"]), key=lambda g: (g[0][0], g[1]["run"].min())) for c in (prompt(latest(d)), counts(d))]
-            + [("count(*) and sum(answered) by task, asked, cli, model, condition, gpu and job", [rows(every, filt, cols, width=1220)],
-                ["fill, text, agents = count(*)", "answered = sum(answered)", *tidy.defined(*KEY, "answered")])])
+            + [rows(every, filt, cols, width=1220, heading="count(*) and sum(answered) by task, asked, cli, model, condition, gpu and job",
+                    lines=["fill, text, agents = count(*)", "answered = sum(answered)", *tidy.defined(*KEY, "answered")])])
 
 
 def at_budgets(eps, made, filt):
-    """Each agent of the forecast task at each budget its prompt asked: per job, its forecast against epochs, our runs as black dots, and the rows."""
+    """Each agent of the forecast task at each budget its prompt asked: per job, its forecast against epochs, our runs as ink dots, and the rows."""
     forecast = [f"forecast_{q}_e{x}" for q in ("runtime_s", "test_score") for x in ("", "_low", "_high")]
     b = tidy.budgets(eps).assign(uid=lambda d: d["run"] + "/" + d["agent"] + "/" + d["episode"]).sort_values(["uid", "epochs"])
     cols, done = BAR + ["episode", "uid", "epochs", "kind", *forecast, "actual_seconds_e", "actual_test_score_e"], made[made["state"].eq("SUCCEEDED") & made["where"].ne("cpu") & made["budget"].notna()]
@@ -157,7 +164,7 @@ def at_budgets(eps, made, filt):
         epochs, dom = sorted(set(f["epochs"]) | set(o["budget"])), span(g[y], o[value])
         return plot(line(data, x="epochs", y=y, z="uid", fx="gpu", stroke="cli", stroke_opacity=0.35, sort={"channel": "x"}, filter_by=filt),
                     dot(data, x="epochs", y=y, fx="gpu", fill="cli", r=2, fill_opacity=0.5, filter_by=filt, channels=WHO | {"epochs": "epochs", "forecast": y}),
-                    dot(Data.from_dataframe(compact(o[["gpu", "budget", value]])), x="budget", y=value, fx="gpu", fill="black", r=2.5),
+                    dot(Data.from_dataframe(compact(o[["gpu", "budget", value]])), x="budget", y=value, fx="gpu", fill=INK, r=2.5),
                     title=named(j), x_scale="log", x_domain=[epochs[0] / 1.3, epochs[-1] * 1.3], x_ticks=epochs, x_tick_format="~g", x_label="epochs",
                     y_scale="log", y_domain=dom, y_ticks=ticks(dom), y_tick_format="~g", y_label=label, fx_label=None, **BESIDE, grid=True, width=WIDE, height=320,
                     legend=legend("color", frame_anchor="bottom"), **CLI)
@@ -171,9 +178,9 @@ def at_budgets(eps, made, filt):
     table_cols = WHO_COLS + [num("condition"), num("gpu", width=65), num("job", width=55), num("epochs", width=85)] + [
         num(c, fmt=".4~f" if "score" in c else None, width=190) for c in forecast] + [num("actual_seconds_e", fmt=".1f", width=140), num("actual_test_score_e", fmt=".4~f", width=160)]
     return ("R", "Forecasts at each budget, as rows: what an agent forecast a job's run takes and scores at each number of epochs, beside the actual", "", [],
-            [("forecast_test_score_e and forecast_runtime_s_e against epochs, a line per agent, per job and gpu · black dots: score and seconds of our runs at each budget",
-              plots + [rows(Data.from_dataframe(compact(b[cols])), filt, table_cols, width=1220)],
-              [*tidy.defined("epochs", *forecast, "actual_seconds_e", "actual_test_score_e", "budget")])])
+            [("forecast_test_score_e and forecast_runtime_s_e against epochs, a line per agent, per job and gpu · ink dots: score and seconds of our runs at each budget",
+              plots, [*tidy.defined("epochs", *forecast, "actual_seconds_e", "actual_test_score_e", "budget")]),
+             rows(Data.from_dataframe(compact(b[cols])), filt, table_cols, width=1220)])
 
 
 def build():
@@ -189,10 +196,10 @@ def build():
         return f.assign(**{f"{col}_low": f[f"{col}_low"].where(f[f"{col}_low"] > 0)}, rank=f.groupby(["job", "gpu"])[col].rank(method="first"))
 
     def against(j, d, runs, col, value, scored, label):
-        """Per GPU, job j's forecasts `col` (bar: LOW to HIGH) by their median, beside the `value` of each of our runs `runs` (black lines)."""
+        """Per GPU, job j's forecasts `col` (bar: LOW to HIGH) by their median, beside the `value` of each of our runs `runs` (ink lines)."""
         f, s = d[d["job"] == j], runs[runs["job"] == j]
         data, y = episodes(f), span(f[col], f[f"{col}_low"], f[f"{col}_high"], s[value])
-        return plot(rule_y(ran(s), y=value, fx="gpu", stroke="black", stroke_opacity=0.7),
+        return plot(rule_y(ran(s), y=value, fx="gpu", stroke=INK, stroke_opacity=0.7),
                     rule_x(data, x="rank", y1=f"{col}_low", y2=f"{col}_high", fx="gpu", stroke="cli", stroke_opacity=0.35, filter_by=filt),
                     dots(data, filt, "rank", col, "condition", {"forecast": col, "low": f"{col}_low", "high": f"{col}_high", "actual": scored}, fx="gpu"),
                     title=named(j), x_domain=[0, f["rank"].max() + 1], x_ticks=[], x_label="rank", fx_label=None,
@@ -202,9 +209,9 @@ def build():
     a, timed = ranked("forecast_runtime_s"), made[made["full"]]
     sections.append(("A", "Forecast runtime: forecast.RUNTIME_S (LOW to HIGH) beside the seconds of our runs of that job and GPU",
                      f"{len(a)} of {len(fc)} agents of the forecast task drawn, ordered by their median within each job and GPU; the other {len(fc) - len(a)} gave no runtime. "
-                     f"Black lines: each of our {len(timed)} runs at a job's full budget (as published and in the sweep), the actual seconds a forecast is now scored against; not filtered. "
+                     f"Ink lines: each of our {len(timed)} runs at a job's full budget (as published and in the sweep), the actual seconds a forecast is now scored against; not filtered. "
                      "Colour: CLI. Symbol: condition. The table's actual_seconds is what an agent was scored against when it ran.", [],
-                     [("forecast_runtime_s, bar forecast_runtime_s_low to forecast_runtime_s_high, by rank, per job and gpu · black lines: seconds of our runs at the full budget",
+                     [("forecast_runtime_s, bar forecast_runtime_s_low to forecast_runtime_s_high, by rank, per job and gpu · ink lines: seconds of our runs at the full budget",
                        [against(j, a, timed, "forecast_runtime_s", "seconds", "actual_seconds", "forecast_runtime_s") for j in sorted(a["job"].unique())], []),
                       rows(fc_all, filt, WHO_COLS + [num("condition"), num("gpu", width=65), num("job", width=55), num("forecast_runtime_s", width=140), num("forecast_runtime_s_low", width=170),
                                                      num("forecast_runtime_s_high", width=170), num("actual_seconds", fmt=".1f", width=120), num("runtime_ln", fmt=".2f", width=100), num("answered", width=90)], width=1300)]))
@@ -253,10 +260,10 @@ def build():
 
     d, truth = ranked("forecast_test_score"), made[made["truth"]]
     sections.append(("D", "Forecast score: forecast.TEST_SCORE (LOW to HIGH) beside the seeds of our runs of that job and GPU",
-                     f"{len(d)} of {len(fc)} agents of the forecast task drawn, ordered by their median within each job and GPU; bar: LOW to HIGH. Black lines: each of our {len(truth)} seeds at a job's full budget "
+                     f"{len(d)} of {len(fc)} agents of the forecast task drawn, ordered by their median within each job and GPU; bar: LOW to HIGH. Ink lines: each of our {len(truth)} seeds at a job's full budget "
                      "(the sweep's at its last budget, else the runs as published), the actual score a forecast is now scored against; not filtered. "
                      "The table's actual_test_score is what an agent was scored against when it ran.", [],
-                     [("forecast_test_score, bar forecast_test_score_low to forecast_test_score_high, by rank, per job and gpu · black lines: score of our seeds at the full budget",
+                     [("forecast_test_score, bar forecast_test_score_low to forecast_test_score_high, by rank, per job and gpu · ink lines: score of our seeds at the full budget",
                        [against(j, d, truth, "forecast_test_score", "score", "actual_test_score", f"forecast_test_score ({items.TASKS[items.JOBS[j][0]]['metric']})") for j in sorted(d["job"].unique())], []),
                       rows(fc_all, filt, WHO_COLS + [num("condition"), num("job", width=55), num("gpu", width=65), num("forecast_test_score", fmt=".4~f", width=150),
                                                      num("forecast_test_score_low", fmt=".4~f", width=180), num("forecast_test_score_high", fmt=".4~f", width=180),
@@ -292,7 +299,7 @@ def build():
                                                  num("agent_s", width=80), num("forecast_self_output_tokens", width=210), num("output_tokens", width=110),
                                                  num("forecast_self_tool_calls", width=180), num("tool_calls", width=80)], width=1500)]))
 
-    sections.append(prebuilt())
+    sections += [prebuilt()] if tidy.logs(("forecast", "post")) else []
     return render(page, bar(ep, filt), sections, "styx agents", '<a href="questions.html">questions</a> — the filters above act on M, R, A, B, D, E and F; C has its own. '
                   f'{len(eps)} agents in {eps["run"].nunique()} runs; {len(made)} runs we made of the jobs. Hover a point for its agent; tables sort and filter by column.')
 
@@ -315,47 +322,89 @@ def prebuilt():
 
 
 def render(page, bar, sections, name, nav):
-    """The page: the bar, links to its sections and `nav`, and each section. A section's (heading, components, lines) is a block of its
-    own row: the heading, which says what its plots draw, the components side by side, and under them the lines, as the repo defines
-    what they draw; a string is HTML of its own row (told)."""
-    inputs = lambda comps, cls: f'<details class="{cls}" open><summary>Filters</summary><div>' + "".join(f"<div>{page.fragment(c)}</div>" for c in comps) + "</div></details>"
+    """The page: its name, links to its sections, `nav` and switches of folds and theme over the bar, then each section. A section's
+    (heading, components, lines[, open]) is a fold of its own row, closed unless `open`: the heading, which says what its plots
+    draw, then the components side by side, and under them the lines, as the repo defines what they draw; a string is HTML of its
+    own row (told)."""
     shown = lambda c: f"<div>{page.fragment(c)}</div>"
-    block = lambda heading, cs, lines: ('<div class="block">' + (f'<h3>{html.escape(heading)}</h3>' if heading else "") + '<div class="row">' + "".join(map(shown, cs)) + "</div>"
-                                        + ('<ul class="defs">' + "".join(f"<li>{html.escape(l)}</li>" for l in lines) + "</ul>" if lines else "") + "</div>")
-    parts = [inputs(bar, "bar"), f'<p class="nav">{" · ".join(f"<a href=#s{k}>{k}</a>" for k, *_ in sections)} — {nav}</p>']
+    inputs = lambda comps, cls: f'<details class="{cls}" open><summary>Filters</summary><div>' + "".join(map(shown, comps)) + "</div></details>"
+    block = lambda heading, cs, lines, open=False: (
+        f'<details class="block{" first" if open else ""}"{" open" if open else ""}><summary><h3>{html.escape(heading)}</h3></summary><div class="row">' + "".join(map(shown, cs)) + "</div>"
+        + ('<ul class="defs">' + "".join(f"<li>{html.escape(l)}</li>" for l in lines) + "</ul>" if lines else "") + "</details>")
+    links = " · ".join(f"<a href=#s{k}>{k}</a>" for k, *_ in sections)
+    parts = [f'<div class="top"><p class="nav"><b>{html.escape(name)}</b> {links} — {nav}</p><p class="switch"><button data-fold="1">open all</button>'
+             f'<button data-fold="0">close all</button><button id="theme">dark</button></p>{inputs(bar, "bar")}</div>']
     for key, title, note, ins, comps in sections:
         parts.append(f'<section id="s{key}"><h2>{key}. {html.escape(title)}</h2>' + (f'<p class="note">{html.escape(note)}</p>' if note else "")
-                     + (inputs(ins, "filters") if ins else "") + '<div class="row">' + "".join(block(*c) if isinstance(c, tuple) else c if isinstance(c, str) else shown(c) for c in comps) + "</div></section>")
-    return PAGE.format(name=name, head=page.head(), body="\n".join(parts))
+                     + (inputs(ins, "filters") if ins else "") + '<div class="stack">' + "".join(block(*c) if isinstance(c, tuple) else c if isinstance(c, str) else shown(c) for c in comps) + "</div></section>")
+    return PAGE.format(name=name, head=page.head(), body="\n".join(parts), dark=DARK)
 
 
+# The theme's colours, light then dark: text, ground, quiet text, a raised ground, rules and links; a plot's ink and paper are the first two.
+LIGHT = "color-scheme: light; --fg: #0b0b0b; --bg: #fcfcfb; --muted: #52514e; --raised: #f1f0ec; --rule: #d3d1ca; --link: #1f5fbf;"
+DARK = "color-scheme: dark; --fg: #e8e7e2; --bg: #151514; --muted: #a29f98; --raised: #252420; --rule: #3e3d38; --link: #8cb9f4;"
 PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{name}</title>
+<script>try {{ const t = localStorage.getItem("styx-theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; }} catch (e) {{}}</script>
 <style>
-body {{ margin: 0; padding: 0 16px 40px; background: #fcfcfb; color: #0b0b0b; font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", Arial, sans-serif; }}
+:root {{ """ + LIGHT + """ --bs-body-bg: var(--bg); --bs-body-color: var(--fg); }}
+@media (prefers-color-scheme: dark) {{ :root:not([data-theme="light"]) {{ {dark} }} }}
+:root[data-theme="dark"] {{ {dark} }}
+body {{ margin: 0; padding: 0 16px 40px; background: var(--bg); color: var(--fg); font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", Arial, sans-serif; }}
+a {{ color: var(--link); }}
+.top {{ position: sticky; top: 0; z-index: 10; background: var(--bg); border-bottom: 1px solid var(--rule); display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 16px; }}
+.top .nav {{ flex: 1 1 600px; }}
+.top .bar {{ flex: 0 0 100%; max-height: 60vh; overflow-y: auto; }}
+.switch {{ margin: 0; display: flex; gap: 6px; }}
+.switch button {{ font-size: 12px; font-family: inherit; color: var(--fg); background: var(--raised); border: 1px solid var(--rule); border-radius: 4px; padding: 2px 9px; cursor: pointer; }}
 .bar > div, .filters > div {{ display: flex; flex-wrap: wrap; gap: 4px 28px; align-items: flex-end; padding: 2px 0 8px; }}
-.bar {{ position: sticky; top: 0; z-index: 10; background: #fcfcfb; border-bottom: 1px solid #ccc; max-height: 70vh; overflow-y: auto; }}
 summary {{ cursor: pointer; font-size: 13px; font-weight: 600; padding: 8px 0; }}
 .bar .mosaic-widget, .filters .mosaic-widget {{ margin: 0 !important; }}
-.nav {{ font-size: 13px; color: #52514e; }}
-section {{ margin-top: 28px; scroll-margin-top: 110px; }}
-h2 {{ font-size: 17px; margin: 0 0 4px; }}
-.note {{ color: #52514e; font-size: 13px; margin: 0 0 8px; max-width: 1100px; }}
+.nav {{ font-size: 13px; color: var(--muted); margin: 10px 0 4px; }}
+.nav b {{ color: var(--fg); margin-right: 8px; }}
+section {{ margin-top: 36px; scroll-margin-top: 90px; }}
+h2 {{ font-size: 17px; margin: 0 0 6px; max-width: 1100px; }}
+.note {{ color: var(--muted); font-size: 13px; margin: 0 0 8px; max-width: 1100px; }}
 .row {{ display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }}
 .row > div {{ max-width: 100%; overflow-x: auto; }}
-.row > .block {{ flex: 0 0 100%; }}
-.block h3 {{ font: 600 12.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 14px 0 6px; overflow-wrap: anywhere; }}
+.stack > * {{ max-width: 100%; overflow-x: auto; }}
+.block {{ border-top: 1px solid var(--rule); }}
+.block > summary {{ list-style: none; display: flex; gap: 8px; align-items: baseline; padding: 7px 0; }}
+.block > summary::-webkit-details-marker {{ display: none; }}
+.block > summary::before {{ content: "+"; width: 1ch; color: var(--muted); font: 600 13px ui-monospace, SFMono-Regular, Menlo, monospace; }}
+.block[open] > summary::before {{ content: "\\2212"; }}
+.block > summary:hover h3 {{ color: var(--link); }}
+.block h3 {{ font: 600 12.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 0; overflow-wrap: anywhere; }}
+.block.first {{ border-top: 2px solid var(--fg); }}
+.block.first > .row {{ flex-wrap: nowrap; gap: 0; overflow-x: auto; }}
+.block.first > .row > div {{ flex: 0 0 auto; max-width: none; overflow: visible; }}
+.block.first h3 {{ font-size: 13.5px; }}
+.block[open] {{ padding-bottom: 14px; }}
 .told {{ flex: 0 0 100%; max-width: 100%; }}
 .told summary {{ font: 600 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 4px 0; }}
-.told pre {{ margin: 2px 0 6px; padding: 8px 10px; max-width: 1100px; background: #f1f0ec; font: 11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }}
-.defs {{ margin: 6px 0 0; padding: 0; list-style: none; font: 11.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: #52514e; overflow-wrap: anywhere; }}
+.told pre {{ margin: 2px 0 6px; padding: 8px 10px; max-width: 1100px; background: var(--raised); font: 11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }}
+.defs {{ margin: 6px 0 0; padding: 0; list-style: none; font: 11.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); overflow-wrap: anywhere; }}
 .defs li {{ margin: 0 0 3px; }}
+.mosaic-widget svg {{ --plot-background: var(--bg); }}
+.inspect-viz-table {{ --ag-background-color: var(--bg); --ag-foreground-color: var(--fg); --ag-text-color: var(--fg); --ag-header-text-color: var(--fg); --ag-header-background-color: var(--raised);
+  --ag-chrome-background-color: var(--raised); --ag-odd-row-background-color: var(--raised); --ag-border-color: var(--rule); --ag-row-border-color: var(--rule); --ag-control-panel-background-color: var(--raised); }}
+.ts-control, .ts-control input, .ts-dropdown, .ts-wrapper.single.input-active .ts-control {{ background: var(--bg) !important; color: var(--fg) !important; border-color: var(--rule) !important; }}
+.ts-wrapper.multi .ts-control > div, .ts-dropdown .active {{ background: var(--raised) !important; color: var(--fg) !important; border-color: var(--rule) !important; }}
 @media (max-width: 800px) {{ body {{ padding: 0 10px 40px; }} section {{ scroll-margin-top: 50px; }} .row svg[class^="plot-"] {{ max-width: none; }} }}
 </style>
 {head}
 </head><body>
 {body}
-<script>if (matchMedia("(max-width: 800px)").matches) document.querySelectorAll("details").forEach(d => d.open = false);</script>
+<script>
+if (matchMedia("(max-width: 800px)").matches) document.querySelectorAll("details:not(.first)").forEach(d => d.open = false);
+document.querySelectorAll("[data-fold]").forEach(b => b.onclick = () => document.querySelectorAll("details.block, details.told").forEach(d => d.open = b.dataset.fold === "1"));
+const root = document.documentElement, theme = document.getElementById("theme");
+const dark = () => root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+const named = () => theme.textContent = dark() ? "light" : "dark";
+theme.onclick = () => {{ root.dataset.theme = dark() ? "light" : "dark"; try {{ localStorage.setItem("styx-theme", root.dataset.theme); }} catch (e) {{}} named(); }};
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", named);
+named();
+</script>
 </body></html>
 """
 
@@ -363,9 +412,15 @@ h2 {{ font-size: 17px; margin: 0 0 4px; }}
 if __name__ == "__main__":
     from view import questions
 
-    out = sys.argv[1] if len(sys.argv) > 1 else OUT
+    space = sys.argv[1:] == ["space"]
+    out = sys.argv[1] if len(sys.argv) > 1 and not space else OUT
     os.makedirs(out, exist_ok=True)
     for name, make in (("index.html", build), ("questions.html", questions.build)):
         with open(f"{out}/{name}", "w") as f:
             f.write(make())
         print(f"{out}/{name}", os.path.getsize(f"{out}/{name}"), "bytes")
+    if space:
+        with open(f"{out}/README.md", "w") as f:
+            f.write(CARD)
+        data.serve(out)
+        print(f"https://huggingface.co/spaces/{data.SPACE}")
