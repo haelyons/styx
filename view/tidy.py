@@ -43,19 +43,14 @@ DERIVED = dict(
 )
 # Each number a plot computes in the browser from the rows of one group of a mark, as DuckDB reads it: ln is the natural logarithm.
 AGGREGATE = dict(
-    agents="count(*)",
     seconds_slope="regr_slope(ln(seconds_gain_forecast), ln(seconds_gain_actual))",
-    seconds_points="regr_count(seconds_gain_forecast, seconds_gain_actual)",
     score_slope="regr_slope(ln(score_gain_forecast), ln(score_gain_actual))",
-    score_points="regr_count(score_gain_forecast, score_gain_actual)",
     width_r="corr(ln(padding_s), ln(width_s))",
     size_r="corr(ln(padding_s), ln(forecast_runtime_s))",
     miss_r="corr(ln(padding_s), ln(miss_s))",
     near_r="corr(ln(score_pct), ln(runtime_pct))",
     self_r="corr(ln(self_seconds_pct), ln(runtime_pct))",
-    tokens_r="corr(ln(runtime_pct), ln(output_tokens))",
     order_r="corr(ln(forecast_runtime_s), ln(actual_seconds))",
-    published_near="count(*) FILTER (WHERE published_off <= ln(1.005))",
     published_share="avg(CAST(published_off <= ln(1.005) AS DOUBLE))",
     python_share="avg(CAST(ran_python > 0 AS DOUBLE))",
     javascript_share="avg(CAST(ran_javascript > 0 AS DOUBLE))",

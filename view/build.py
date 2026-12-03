@@ -10,9 +10,9 @@ python -m view.build space            writes them to view/dist and sends them to
 python -m http.server -d view/dist    serves them on http://localhost:8000
 
 One Inspect Viz HtmlPage per page: one in-browser DuckDB and one selection for every widget, so the bar at the top filters every view
-of the agents; the runs we made have filters of their own. The data is inline; the scripts come from cdn.jsdelivr.net. Every block of
-plots folds, closed but for a question's headline; the colours follow the system's light or dark scheme until the switch at the top
-picks one, which the browser keeps.
+of the agents; the runs we made have filters of their own. The data is inline; the scripts come from cdn.jsdelivr.net. On index.html
+every block of plots folds, closed; on questions.html only the filters fold. The colours follow the system's light or dark scheme
+until the switch at the top picks one, which the browser keeps.
 """
 
 import html
@@ -39,7 +39,7 @@ SIDE = 440
 WIDE = 620  # a plot titled with its job, as wide as its longest title
 WHO = {"model": "model", "id": "episode", "run": "run"}
 BESIDE = dict(y_label_anchor="center", margin_left=70)  # a titled plot's y label runs up its axis: at the top it would sit under the title
-INK, PAPER = "var(--fg)", "var(--bg)"  # the colours of the page's text and ground, which its theme sets
+INK = "var(--fg)"  # the colour of the page's text, which its theme sets
 BAR = ["task", "cli", "model", "condition", "gpu", "job", "run", "asked"]  # what the bar filters on: every table it filters has them
 KEY = ["task", "asked", "cli", "model", "condition", "gpu", "job"]  # an agent's cell of what was run
 EPISODE = ["task", "run", "cli", "model", "episode", "condition", "gpu", "job", "asked", "answered", "rank",
@@ -321,22 +321,23 @@ def prebuilt():
                               width=900, height=560, margin_left=280, x_tick_rotate=-45, margin_bottom=90)], [])])
 
 
-def render(page, bar, sections, name, nav):
-    """The page: its name, links to its sections, `nav` and switches of folds and theme over the bar, then each section. A section's
-    (heading, components, lines[, open]) is a fold of its own row, closed unless `open`: the heading, which says what its plots
-    draw, then the components side by side, and under them the lines, as the repo defines what they draw; a string is HTML of its
-    own row (told)."""
+def render(page, bar, sections, name, nav, folds=True):
+    """The page: its name, links to its sections, `nav` and switches of theme, and with `folds` of folds, over the bar, open with
+    `folds`, then each section. A section's (heading, components, lines) is a fold of its own row, closed: the heading, which says
+    what its plots draw, then the components side by side, and under them the lines, as the repo defines what they draw; a list
+    is plots side by side on one row; a string is HTML of its own row (told, sentences)."""
     shown = lambda c: f"<div>{page.fragment(c)}</div>"
-    inputs = lambda comps, cls: f'<details class="{cls}" open><summary>Filters</summary><div>' + "".join(map(shown, comps)) + "</div></details>"
-    block = lambda heading, cs, lines, open=False: (
-        f'<details class="block{" first" if open else ""}"{" open" if open else ""}><summary><h3>{html.escape(heading)}</h3></summary><div class="row">' + "".join(map(shown, cs)) + "</div>"
+    inputs = lambda comps, cls, open=True: f'<details class="{cls}"{" open" if open else ""}><summary>Filters</summary><div>' + "".join(map(shown, comps)) + "</div></details>"
+    block = lambda heading, cs, lines: (
+        f'<details class="block"><summary><h3>{html.escape(heading)}</h3></summary><div class="row">' + "".join(map(shown, cs)) + "</div>"
         + ('<ul class="defs">' + "".join(f"<li>{html.escape(l)}</li>" for l in lines) + "</ul>" if lines else "") + "</details>")
+    one = lambda c: block(*c) if isinstance(c, tuple) else c if isinstance(c, str) else '<div class="row headline">' + "".join(map(shown, c)) + "</div>" if isinstance(c, list) else shown(c)
     links = " · ".join(f"<a href=#s{k}>{k}</a>" for k, *_ in sections)
-    parts = [f'<div class="top"><p class="nav"><b>{html.escape(name)}</b> {links} — {nav}</p><p class="switch"><button data-fold="1">open all</button>'
-             f'<button data-fold="0">close all</button><button id="theme">dark</button></p>{inputs(bar, "bar")}</div>']
+    switch = '<button data-fold="1">open all</button><button data-fold="0">close all</button>' if folds else ""
+    parts = [f'<div class="top"><p class="nav"><b>{html.escape(name)}</b> {links} — {nav}</p><p class="switch">{switch}<button id="theme">dark</button></p>{inputs(bar, "bar", folds)}</div>']
     for key, title, note, ins, comps in sections:
         parts.append(f'<section id="s{key}"><h2>{key}. {html.escape(title)}</h2>' + (f'<p class="note">{html.escape(note)}</p>' if note else "")
-                     + (inputs(ins, "filters") if ins else "") + '<div class="stack">' + "".join(block(*c) if isinstance(c, tuple) else c if isinstance(c, str) else shown(c) for c in comps) + "</div></section>")
+                     + (inputs(ins, "filters") if ins else "") + '<div class="stack">' + "".join(map(one, comps)) + "</div></section>")
     return PAGE.format(name=name, head=page.head(), body="\n".join(parts), dark=DARK)
 
 
@@ -375,10 +376,11 @@ h2 {{ font-size: 17px; margin: 0 0 6px; max-width: 1100px; }}
 .block[open] > summary::before {{ content: "\\2212"; }}
 .block > summary:hover h3 {{ color: var(--link); }}
 .block h3 {{ font: 600 12.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 0; overflow-wrap: anywhere; }}
-.block.first {{ border-top: 2px solid var(--fg); }}
-.block.first > .row {{ flex-wrap: nowrap; gap: 0; overflow-x: auto; }}
-.block.first > .row > div {{ flex: 0 0 auto; max-width: none; overflow: visible; }}
-.block.first h3 {{ font-size: 13.5px; }}
+.headline {{ flex-wrap: nowrap; gap: 0; overflow-x: auto; }}
+.headline > div {{ flex: 0 0 auto; max-width: none; overflow: visible; }}
+.said {{ margin: 2px 0 14px; padding-left: 20px; max-width: 880px; font-size: 14.5px; line-height: 1.5; }}
+.said li {{ margin: 0 0 4px; }}
+code {{ font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--raised); padding: 1px 4px; border-radius: 3px; }}
 .block[open] {{ padding-bottom: 14px; }}
 .told {{ flex: 0 0 100%; max-width: 100%; }}
 .told summary {{ font: 600 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 4px 0; }}
@@ -396,7 +398,7 @@ h2 {{ font-size: 17px; margin: 0 0 6px; max-width: 1100px; }}
 </head><body>
 {body}
 <script>
-if (matchMedia("(max-width: 800px)").matches) document.querySelectorAll("details:not(.first)").forEach(d => d.open = false);
+if (matchMedia("(max-width: 800px)").matches) document.querySelectorAll("details").forEach(d => d.open = false);
 document.querySelectorAll("[data-fold]").forEach(b => b.onclick = () => document.querySelectorAll("details.block, details.told").forEach(d => d.open = b.dataset.fold === "1"));
 const root = document.documentElement, theme = document.getElementById("theme");
 const dark = () => root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
